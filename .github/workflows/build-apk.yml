@@ -1,0 +1,57 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Restore consistent debug keystore (optional)
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            mkdir -p "$GITHUB_WORKSPACE/.ci"
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 -d > "$GITHUB_WORKSPACE/.ci/debug.keystore"
+            echo "CI_DEBUG_KEYSTORE_PATH=$GITHUB_WORKSPACE/.ci/debug.keystore" >> "$GITHUB_ENV"
+          fi
+      - name: Assemble minified APK
+        run: gradle assembleDebug --no-daemon
+      - name: Inspect APK size
+        run: |
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          cp "$APK" noop-assistant.apk
+          ls -lh noop-assistant.apk
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: noop-assistant-apk
+          path: noop-assistant.apk
+          if-no-files-found: error
+          retention-days: 30
+      - name: Create GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          SIZE=$(ls -lh noop-assistant.apk | awk '{print $5}')
+          gh release create "$TAG" noop-assistant.apk \
+            --title "NoOp Assistant $TAG" \
+            --notes "Ultra-lightweight zero-dependency no-op digital assistant APK ($SIZE)." \
+            || gh release upload "$TAG" noop-assistant.apk --clobber
